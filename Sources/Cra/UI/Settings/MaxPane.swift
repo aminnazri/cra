@@ -15,6 +15,8 @@ struct MaxPane: View {
     var body: some View {
         @Bindable var store = store
         let available = service.status == .available
+        // Tidy Tabs also runs on a remote model (this fork); the other features still need Apple Intelligence.
+        let tidyAvailable = service.tidyAvailable
         let features = [store.settings.tidyTabs, store.settings.tidyTabTitles, store.settings.tidyDownloads, store.settings.fiveSecondPreviews, store.settings.askOnPage, store.settings.instantLinks, store.settings.chatGPTInCommandBar]
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
@@ -44,10 +46,12 @@ struct MaxPane: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(MaxMasterSwitch.isEmphasised(features) ? Color(.sRGB, red: 0.2, green: 0.22, blue: 0.98) : .gray)
-                            .disabled(!available)
+                            .disabled(!tidyAvailable)
                         }
                     }
                     .padding(.top, 20)
+                    MaxModelCard()
+                        .padding(.top, 20)
                     SettingsFeatureCard {
                         // Arc's first Max row (MaxSettingsUnit.askOnPage), with its text.
                         SettingsSwitchRow("Ask on Page",
@@ -58,7 +62,7 @@ struct MaxPane: View {
                 SettingsCardDivider()
                         SettingsSwitchRow("Tidy Tabs",
                                   detail: Text("Press the \(Image(nsImage: BroomGlyph.image).renderingMode(.template)) icon to let your Sidebar organize itself whenever you have six or more Today Tabs."),
-                                  isOn: $store.settings.tidyTabs, enabled: available) {
+                                  isOn: $store.settings.tidyTabs, enabled: tidyAvailable) {
                     TidyTabsPicture()
                 }
                 SettingsCardDivider()
@@ -95,7 +99,7 @@ struct MaxPane: View {
                 }
                     }
                     .padding(.top, 9)
-            MaxFooter(status: service.status, instantLinks: store.settings.instantLinks, chatGPT: store.settings.chatGPTInCommandBar) { service.openSystemSettings() }
+            MaxFooter(status: service.status, remote: service.remoteReady ? MaxModelClient.shared.config.explanation : nil, instantLinks: store.settings.instantLinks, chatGPT: store.settings.chatGPTInCommandBar) { service.openSystemSettings() }
                 .padding(.top, 14)
                 }
                 .padding(.horizontal, SettingsMetrics.paneInset)
@@ -118,16 +122,25 @@ struct MaxPane: View {
 /// can't and the way to System Settings ▸ Apple Intelligence & Siri.
 private struct MaxFooter: View {
     let status: TidyTabsService.Status
+    /// What the remote model reads and where it sends it, while one is set up (this fork).
+    let remote: String?
     let instantLinks: Bool
     let chatGPT: Bool
     let openSettings: () -> Void
 
     var body: some View {
         VStack(spacing: 3) {
-            Text(status.explanation)
+            if let remote {
+                Text(remote + (status == .available ? "" : " Ask on Page, Instant Links, Tidy Tab Titles, Tidy Downloads and 5-Second Previews still need Apple Intelligence."))
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(status.explanation)
                 .font(.system(size: 12)).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+            }
             // The searches Instant Links makes are the one thing that leaves the Mac.
             if status == .available, instantLinks {
                 Text("Instant Links sends what it searches for to your search engine, as a search would.")
@@ -142,7 +155,7 @@ private struct MaxFooter: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if status.canOpenSettings {
+            if status.canOpenSettings && remote == nil {
                 Button(action: openSettings) {
                     Text("Turn on Apple Intelligence in System Settings").font(.system(size: 12)).underline()
                 }
@@ -150,6 +163,78 @@ private struct MaxFooter: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// Which model Max runs on (this fork): Apple Intelligence, Claude with an API key, or an OpenAI-compatible server
+/// (Ollama, LM Studio). The key goes to the Keychain when saved, never into settings.
+private struct MaxModelCard: View {
+    @Bindable private var client = MaxModelClient.shared
+    @State private var keyDraft = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsHeader("Model")
+            SettingsCard {
+                SettingsCardRow {
+                    Text("Run Max on").font(.system(size: 13))
+                } trailing: {
+                    Picker("", selection: $client.config.provider) {
+                        ForEach(MaxModelProvider.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden().fixedSize()
+                }
+                switch client.config.provider {
+                case .appleIntelligence:
+                    EmptyView()
+                case .claude:
+                    SettingsCardDivider()
+                    field("Model", text: $client.config.claudeModel, prompt: MaxModelConfig.defaultClaudeModel)
+                    SettingsCardDivider()
+                    keyRow(required: true)
+                case .openAICompatible:
+                    SettingsCardDivider()
+                    field("Server", text: $client.config.serverURL, prompt: MaxModelConfig.defaultServerURL)
+                    SettingsCardDivider()
+                    field("Model", text: $client.config.serverModel, prompt: "llama3.2")
+                    SettingsCardDivider()
+                    keyRow(required: false)
+                }
+            }
+        }
+        .onChange(of: client.config.provider) { keyDraft = "" }
+    }
+
+    private func field(_ label: String, text: Binding<String>, prompt: String) -> some View {
+        SettingsCardRow {
+            Text(label).font(.system(size: 13))
+        } trailing: {
+            TextField("", text: text, prompt: Text(prompt))
+                .textFieldStyle(.roundedBorder).frame(width: 260)
+                .autocorrectionDisabled()
+        }
+    }
+
+    private func keyRow(required: Bool) -> some View {
+        SettingsCardRow {
+            Text(required ? "API key" : "API key (optional)").font(.system(size: 13))
+        } trailing: {
+            HStack(spacing: 6) {
+                SecureField("", text: $keyDraft, prompt: Text(client.hasAPIKey ? "Saved in Keychain" : "Paste key"))
+                    .textFieldStyle(.roundedBorder).frame(width: 180)
+                    .onSubmit(save)
+                Button("Save", action: save).disabled(keyDraft.isEmpty)
+                if client.hasAPIKey {
+                    Button("Remove") { client.setAPIKey(""); keyDraft = "" }
+                }
+            }
+        }
+    }
+
+    private func save() {
+        guard !keyDraft.isEmpty else { return }
+        client.setAPIKey(keyDraft)
+        keyDraft = ""
     }
 }
 

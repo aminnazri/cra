@@ -16,6 +16,8 @@ final class TidyTabsService {
         service.activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak service] _ in
             MainActor.assumeIsolated { service?.refresh() }
         }
+        // A provider chosen or a key saved in Settings ▸ Max shows or hides Tidy at once.
+        MaxModelClient.shared.onChange = { [weak service] in service?.refresh() }
         return service
     }()
 
@@ -32,6 +34,11 @@ final class TidyTabsService {
         }
     }
     var modelAvailable: Bool { status == .available }
+    /// A remote model is set up in Settings ▸ Max (this fork). Only Tidy Tabs uses it so far; the other Max
+    /// features still need Apple Intelligence.
+    private(set) var remoteReady = false
+    /// Whether Tidy Tabs can run: on Apple Intelligence, or on the remote model.
+    var tidyAvailable: Bool { modelAvailable || remoteReady }
     /// Re-read where it matters (a download's rename, an Ask request and its answer), even before the
     /// cached status refreshes.
     var currentModelAvailable: Bool { Self.currentStatus() == .available }
@@ -76,8 +83,14 @@ final class TidyTabsService {
 
     func refresh() {
         let now = Self.currentStatus()
-        // Invalidate synchronously even if the unavailable status was already cached.
-        if now != .available { cancelAll(); downloadsUnavailable(); previewsUnavailable(); titlesUnavailable() }
+        let remote = MaxModelClient.shared.remoteReady
+        if remote != remoteReady { remoteReady = remote }
+        // Invalidate synchronously even if the unavailable status was already cached. Tidy runs keep going
+        // on a remote model; the Apple-only features stop.
+        if now != .available {
+            if !remote { cancelAll() }
+            downloadsUnavailable(); previewsUnavailable(); titlesUnavailable()
+        }
         if now != status { status = now }
         else if now != .available {
             // A repeated unavailable refresh must invalidate work even when the UI cache did not change.
@@ -96,7 +109,7 @@ final class TidyTabsService {
         if let token = runs[key]?.token { finish(key, token: token) }
     }
 
-    private var eligibleModel: Bool { availability?() ?? currentModelAvailable }
+    private var eligibleModel: Bool { availability?() ?? (currentModelAvailable || MaxModelClient.shared.remoteReady) }
 
     private static func currentStatus() -> Status {
         // A test copy can stand in a fixed model (CRA_TIDY_FAKE_MODEL=1) where Apple Intelligence is off,
@@ -150,7 +163,7 @@ final class TidyTabsService {
 
     /// Whether the divider may show Tidy for this space now.
     func offers(_ sid: UUID, store: SidebarStore) -> Bool {
-        modelAvailable && store.settings.tidyTabs && store.canTidy(sid)
+        tidyAvailable && store.settings.tidyTabs && store.canTidy(sid)
     }
 
     /// The retained provider task completes after its outcome has scheduled/applied the minimum
@@ -238,7 +251,9 @@ final class TidyTabsService {
 
     private static func ask(_ request: TidyTabs.Request) async throws -> TidyTabsModel.Answer {
         if fakeModel { return try await fakeAnswer(request) }
-        return try await TidyTabsModel.group(request)
+        // Apple Intelligence when it can run, as upstream; otherwise the remote model from Settings ▸ Max.
+        if currentStatus() == .available { return try await TidyTabsModel.group(request) }
+        return try await TidyTabsModel.group(request, attempt: TidyTabsModel.remoteAttempt)
     }
 
     // MARK: Test model

@@ -17,6 +17,8 @@ enum TidyTabsModel {
     typealias Attempt = @MainActor (TidyTabs.Request) async throws -> Answer
 
     static var promptByteLimit: Int {
+        // A remote model has a context far beyond the on-device one's.
+        if MaxModelClient.shared.remoteReady { return TidyTabs.maximumPromptBytes }
         #if canImport(FoundationModels)
         if #available(macOS 26.4, *) { return TidyTabs.maximumPromptBytes }
         #endif
@@ -34,6 +36,17 @@ enum TidyTabsModel {
             guard let reduced = failed.reduced() else { throw Failure.contextLimit(failed) }
             return try await respond(reduced)
         }
+    }
+
+    /// The same request on the remote model chosen in Settings ▸ Max (this fork), for Macs without Apple
+    /// Intelligence. Its context is far larger, so a too-long prompt isn't expected; a failure propagates.
+    static func remoteAttempt(_ request: TidyTabs.Request) async throws -> Answer {
+        let client = MaxModelClient.shared
+        guard client.remoteReady else { throw Failure.unavailable }
+        let json = try await client.respond(instructions: TidyTabs.instructions, prompt: request.prompt,
+                                            schemaName: "tidy_tabs", schema: TidyTabs.answerSchema,
+                                            responseTokens: request.responseTokens)
+        return Answer(request: request, proposals: try TidyTabs.proposals(fromJSON: json))
     }
 
     private static func nativeAttempt(_ initial: TidyTabs.Request) async throws -> Answer {

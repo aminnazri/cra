@@ -676,7 +676,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
             _ = TidyTabsService.shared.modelAvailable
             _ = store.spaces
             _ = SystemAppearance.shared.isDark
-            _ = TidyTabsService.shared.modelAvailable
+            _ = TidyTabsService.shared.tidyAvailable
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.refresh()
